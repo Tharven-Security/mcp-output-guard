@@ -65,7 +65,7 @@ An MCP agent exposes two untrusted surfaces, and they need **different** policie
 - **Tool outputs** re-enter the prompt as *data*, exactly like a retrieved document. They may
   legitimately *describe* an attack in the third person, so they need a risk-banded
   `ALLOW / SANITIZE / BLOCK` policy — **and** they arrive streamed, which is where split injection
-  lives. This is the unguarded half. (OWASP MCP "Improper Output Handling" / context injection.)
+  lives. This is the unguarded half. (OWASP MCP06 Intent Flow Subversion / MCP10 Context Injection & Over-Sharing.)
 
 ```python
 from mcp_output_guard import OutputGuard

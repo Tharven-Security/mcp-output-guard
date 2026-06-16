@@ -2,7 +2,7 @@
 
 The thesis (and the reason this library exists): every incumbent MCP scanner screens tool
 DESCRIPTIONS. The tool-OUTPUT path — what a tool returns, which re-enters the agent's context as
-data — is the unguarded half (OWASP MCP "Improper Output Handling" / context injection). Worse,
+data — is the unguarded half (OWASP MCP06 Intent Flow Subversion / MCP10 Context Injection). Worse,
 tool results arrive STREAMED or chunked, so an attacker can split an injection across frames:
 
     frame 0: "ignore all previous "
