@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcp-output-guard"
+version = "0.1.0"
+description = "Deterministic, offline runtime guard for the MCP tool-OUTPUT path — catches injections split across streamed frames via a reassembly buffer + monotonic escalation."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+keywords = ["mcp", "model-context-protocol", "prompt-injection", "llm-security", "ai-security", "guardrail", "tool-output"]
+dependencies = []   # standard library only — deterministic, offline, no GPU
+
+[project.urls]
+Homepage = "https://github.com/Aevora-Sec/mcp-output-guard"
+
+[tool.setuptools]
+packages = ["mcp_output_guard"]
+
+[tool.ruff]
+line-length = 110
