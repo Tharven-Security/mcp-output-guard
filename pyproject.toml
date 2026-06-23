@@ -13,7 +13,7 @@ keywords = ["mcp", "model-context-protocol", "prompt-injection", "llm-security",
 dependencies = []   # standard library only — deterministic, offline, no GPU
 
 [project.urls]
-Homepage = "https://github.com/Tharven/mcp-output-guard"
+Homepage = "https://github.com/Tharven-Security/mcp-output-guard"
 
 [tool.setuptools]
 packages = ["mcp_output_guard"]
