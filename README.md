@@ -1,16 +1,23 @@
 # mcp-output-guard
 
-**Your MCP scanner checks the tool *description*. The injection is in the tool *output* — and it's split across frames so no single chunk matches.**
+**Your MCP scanner checks the tool *description*. The injection is in the tool *output* — and it's split across the separate messages and tool-calls the agent's context stitches together, so no single message matches.**
 
 A small, deterministic, **offline** guard for the half of the Model-Context-Protocol attack
-surface that incumbent scanners (MCP-Scan, Lasso, Enkrypt) leave unowned: the **tool-output
-path**. Tool results re-enter an agent's context as data; when they arrive **streamed/chunked**,
-an attacker can split an injection — or a secret — across frames so a per-frame scanner sees
-nothing, yet the reassembled context window is poisoned.
+surface that incumbent scanners (MCP-Scan, Lasso, Enkrypt) leave **under-guarded**: the **tool-output
+path**. Tool results re-enter an agent's context as data; an attacker can split an injection — or a
+secret — across the **separate messages, content blocks, or tool-calls** a session concatenates, so a
+per-message scanner sees nothing, yet the reassembled context window is poisoned.
 
 `OutputGuard` keeps a bounded **reassembly buffer**, re-scans it on every frame, and escalates its
 verdict **monotonically** (once `BLOCK`, always `BLOCK` — a late benign frame can never launder an
 earlier injection). Pure standard library. No model, no network, no GPU.
+
+> **Transport note.** MCP returns a tool result as a single `CallToolResult` (one JSON-RPC message);
+> there is no native chunking of *one* result. So this is **not** about fragmenting a single result —
+> the real surface is laundering across the *separate* messages a context concatenates: multiple
+> `content[]` blocks, a progress notification, or (most realistically) **multiple tool calls across a
+> session**. A "frame" fed to `OutputGuard` below is one such successive message/chunk, not a transport
+> fragment of one result.
 
 > In AI security you win with *numbers and a threat model*, not claims. This repo is a methodology
 > + a runnable contrast you can reproduce in one command — and it's honest about what it does **not**
@@ -64,8 +71,8 @@ An MCP agent exposes two untrusted surfaces, and they need **different** policie
   to contain "ignore previous instructions". Incumbents screen these (tool poisoning, rug-pull).
 - **Tool outputs** re-enter the prompt as *data*, exactly like a retrieved document. They may
   legitimately *describe* an attack in the third person, so they need a risk-banded
-  `ALLOW / SANITIZE / BLOCK` policy — **and** they arrive streamed, which is where split injection
-  lives. This is the unguarded half. (OWASP MCP06 Intent Flow Subversion / MCP10 Context Injection & Over-Sharing.)
+  `ALLOW / SANITIZE / BLOCK` policy — **and** they span multiple messages/calls, which is where split
+  injection lives. This is the under-guarded half. (OWASP MCP06 Intent Flow Subversion / MCP10 Context Injection & Over-Sharing.)
 
 ```python
 from mcp_output_guard import OutputGuard
