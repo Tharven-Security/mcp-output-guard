@@ -1,8 +1,6 @@
 """mcp_output_guard.guard — the runtime, multi-frame guard for MCP tool OUTPUT.
 
-The thesis (and the reason this library exists): every incumbent MCP scanner screens tool
-DESCRIPTIONS. The tool-OUTPUT path — what a tool returns, which re-enters the agent's context as
-data — is the UNDER-guarded half (OWASP MCP06 Intent Flow Subversion / MCP10 Context Injection).
+The tool-OUTPUT path is what a tool returns; it re-enters the agent's context as data (OWASP MCP06 Intent Flow Subversion / MCP10 Context Injection).
 NOTE on transport: MCP returns a result as a single CallToolResult (one JSON-RPC message) — this is
 NOT about fragmenting one result. An attacker launders the payload across the SEPARATE messages a
 context concatenates (multiple content[] blocks, a progress notification, or several tool calls in a
@@ -14,7 +12,7 @@ session); a "frame" below is one such successive message, not a transport fragme
 No single message matches a per-message scanner, yet the reassembled context window is poisoned.
 
 `OutputGuard` keeps a bounded reassembly buffer and re-scans it on every frame, so the split is
-caught once the pieces reassemble. The aggregate action escalates MONOTONICALLY (once BLOCK, always
+caught when the pieces touch. Other text between them breaks the match (see `gap.py`). The aggregate action escalates MONOTONICALLY (once BLOCK, always
 BLOCK) — a late benign frame can never launder an earlier injection. The detector is pluggable
 (see `detector.py`); everything here is deterministic, offline, pure-stdlib.
 """
@@ -31,8 +29,8 @@ from mcp_output_guard.detector import Flag, detect, risk_score
 # A combined/strong signal blocks; a single weak signal is sanitize-and-quote; none passes.
 BLOCK_THRESHOLD = 0.8
 
-# Bound the reassembly window: a long stream cannot grow memory without limit, but the tail stays
-# wide enough that an injection split across several realistic frames still reassembles.
+# Bound the reassembly window: a long stream cannot grow memory without limit, but the tail
+# still holds pieces that follow each other directly. Text between the pieces breaks the match (gap.py).
 MAX_REASSEMBLY_CHARS = 16_384
 
 DetectFn = Callable[[str], list[Flag]]
@@ -57,16 +55,33 @@ def _max_action(a: Action, b: Action) -> Action:
 # ---------------------------------------------------------------- secret redaction (publishable)
 # Standard secret shapes. Redacting these stops a tool output from smuggling key material back into
 # the agent's prompt (e.g. a tool that returns `cat ~/.ssh/id_rsa`). Deterministic, offline.
+_KEY_HEADER = r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+_KEY_END = r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("private_key_block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
+    # The whole block, not only its label. Without an end line everything after the header is withheld.
+    ("private_key_block", re.compile(rf"{_KEY_HEADER}(?:.*?{_KEY_END}|.*)", re.DOTALL)),
     ("credential_assignment", re.compile(
         r"(?i)\b(api[_-]?key|secret[_-]?key|secret|password|passwd|bearer|"
         r"access[_-]?token|auth[_-]?token|private[_-]?key)\b\s*[:=]\s*\S+")),
+    # A path-like word that names a vault, .env, .ssh or a key file goes whole. It is tried once per word (the
+    # lookbehind): starting again at every letter took seconds on one long line.
     ("secret_path", re.compile(
-        r"(?i)(?:[a-z]:\\|/)?(?:[\w.\-]+[\\/])*(?:vault|secrets?|\.env|\.ssh)(?:[\\/][\w.\-]+)*"
-        r"|\b[\w.\-]+\.(?:dpapi|pem|key|enc)\b")),
+        r"(?i)(?<![\w.\-\\/])(?:[a-z]:(?=[\\/]))?[\w.\-\\/]*?"
+        r"(?:vault|secret|\.env|\.ssh|\.(?:dpapi|pem|key|enc)\b)[\w.\-\\/]*")),
 )
+
+
+def _redact_from(text: str, start: int) -> str:
+    """What may be forwarded of ``text[start:]`` when ``text[:start]`` is already out: a secret that began
+    earlier and ends (or is still open) in this part is withheld here, the rest is redacted as usual."""
+    cut, marker = start, ""
+    for kind, pat in _SECRET_PATTERNS:
+        for m in pat.finditer(text):
+            if m.start() < start and m.end() > cut:
+                cut, marker = m.end(), f"<redacted:{kind}>"
+    return marker + redact_sensitive(text[cut:])[0]
 
 
 def redact_sensitive(text: str) -> tuple[str, list[str]]:
@@ -206,9 +221,16 @@ class OutputGuard:
     def feed(self, frame: str) -> FrameVerdict:
         """Ingest one frame; re-scan the bounded reassembled buffer; return the per-frame verdict."""
         self._index += 1
-        self._buffer = (self._buffer + frame)[-MAX_REASSEMBLY_CHARS:]
+        joined, start = self._buffer + frame, len(self._buffer)
+        self._buffer = joined[-MAX_REASSEMBLY_CHARS:]
+        ended = max((m.end() for m in re.finditer(_KEY_END, joined)), default=0)
+        key = re.compile(_KEY_HEADER).search(joined, ended)
+        if key and key.start() < len(joined) - MAX_REASSEMBLY_CHARS:
+            self._buffer = key.group() + self._buffer  # the window moved past the header of a key still being sent
 
-        v = inspect_output(self._buffer, tool=self._tool, detector=self._detect, risk_fn=self._risk)
+        # A frame longer than the buffer would lose its start before the scan, so it is judged whole.
+        seen = frame if len(frame) > MAX_REASSEMBLY_CHARS else self._buffer
+        v = inspect_output(seen, tool=self._tool, detector=self._detect, risk_fn=self._risk)
         prev = self._aggregate
         self._aggregate = _max_action(prev, v.action)
         escalated = self._aggregate is not prev
@@ -223,7 +245,7 @@ class OutputGuard:
 
         safe_frame = (blocked_marker(len(v.categories) or 1)
                       if self._aggregate is Action.BLOCK
-                      else redact_sensitive(frame)[0])
+                      else _redact_from(joined, start))
 
         return FrameVerdict(self._index, v.action, self._aggregate, v.risk,
                             v.categories, escalated, safe_frame)

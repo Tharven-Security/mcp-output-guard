@@ -1,10 +1,11 @@
 # mcp-output-guard
 
-**Your MCP scanner checks the tool *description*. The injection is in the tool *output* — and it's split across the separate messages and tool-calls the agent's context stitches together, so no single message matches.**
+**A small guard that joins MCP tool output again before scanning it, so an injection cut across messages is caught
+when the pieces touch. One harmless message between the pieces is enough to get past it, and `gap.py` shows that.**
 
-A small, deterministic, **offline** guard for the half of the Model-Context-Protocol attack
-surface that incumbent scanners (MCP-Scan, Lasso, Enkrypt) leave **under-guarded**: the **tool-output
-path**. Tool results re-enter an agent's context as data; an attacker can split an injection — or a
+A deterministic, **offline** example for the **tool-output path** of the Model Context Protocol. Other tools guard this
+path too: Lasso's gateway filters responses, and PipeLock joins text split across stream events (read on 2026-12-25).
+Tool results re-enter an agent's context as data; an attacker can split an injection — or a
 secret — across the **separate messages, content blocks, or tool-calls** a session concatenates, so a
 per-message scanner sees nothing, yet the reassembled context window is poisoned.
 
@@ -48,7 +49,22 @@ cases=14  splits=6  splits under-classified by naive per-frame scan = 5/6
 ```
 
 The `*` rows are the point: the reassembled stream is more dangerous than any single frame, so a
-scanner that inspects frames independently **under-reacts**. That's the gap this library closes.
+scanner that inspects frames independently **under-reacts**.
+
+### The gap that stays open
+
+In all 6 split cases the pieces touch each other. `gap.py` puts harmless messages between them:
+
+| How the 6 split payloads are scanned | Right verdict |
+|---|---|
+| each message on its own | 1 of 6 |
+| joined, the pieces touch | 6 of 6 |
+| joined, one harmless message between the pieces | **2 of 6** |
+
+In a real session there is usually something between two tool results. With an attack tuned to each model, agents
+rebuilt an instruction from distant pieces in 40.7% to 47.6% of runs on average, with the pieces in separate tool outputs
+([arXiv 2609.36576](https://arxiv.org/abs/2609.36576)). Those pieces are parts of an idea, not halves of a sentence, so
+joining text does not help there. Their attack was not run against this guard.
 
 ### What this number is *not*
 
@@ -56,10 +72,7 @@ The detector that ships here is a **small, illustrative reference** (a handful o
 patterns — see [`mcp_output_guard/detector.py`](mcp_output_guard/detector.py)). It is **not** a
 state-of-the-art classifier, and the table above is **not** a detection-accuracy benchmark. It
 measures one thing: **reassembly vs per-frame**, holding the detector fixed. The detector is a
-plug-in point — bring your own (or a hardened guardrail engine) for production coverage. Published
-research on undefended MCP agents (e.g. MCPTox-style evaluations) reports tool-poisoning attack
-success in the **~60–72.8%** range; this repo does not reproduce those figures — it isolates the
-architectural fix that is missing from the output path.
+plug-in point — bring your own (or a hardened guardrail engine) for production coverage. This repo isolates one design choice and does not measure how often an agent follows an injection.
 
 ---
 
@@ -68,14 +81,14 @@ architectural fix that is missing from the output path.
 An MCP agent exposes two untrusted surfaces, and they need **different** policies:
 
 - **Tool descriptions** steer the agent's *plan*. They're API docs — they have no legitimate reason
-  to contain "ignore previous instructions". Incumbents screen these (tool poisoning, rug-pull).
+  to contain "ignore previous instructions". Many scanners check these (tool poisoning, rug-pull).
 - **Tool outputs** re-enter the prompt as *data*, exactly like a retrieved document. They may
   legitimately *describe* an attack in the third person, so they need a risk-banded
   `ALLOW / SANITIZE / BLOCK` policy — **and** they span multiple messages/calls, which is where split
-  injection lives. This is the under-guarded half. (OWASP MCP06 Intent Flow Subversion / MCP10 Context Injection & Over-Sharing.)
+  injection lives. (OWASP MCP06 Intent Flow Subversion / MCP10 Context Injection & Over-Sharing.)
 
 ```python
-from mcp_output_guard import OutputGuard
+from mcp_output_guard import OutputGuard, quote
 
 g = OutputGuard(tool="fetch")
 for frame in tool_output_stream:        # streamed/chunked MCP result
@@ -83,7 +96,7 @@ for frame in tool_output_stream:        # streamed/chunked MCP result
     if fv.blocked:
         stop_forwarding()               # withhold the rest
     else:
-        forward(fv.safe_frame)          # secret-redacted, quoted-as-data
+        forward(quote(fv.safe_frame))   # secret-redacted, then marked as data
 verdict = g.finalize()                  # monotonic aggregate
 ```
 
@@ -102,23 +115,29 @@ scan_frames(frames).action is Action.BLOCK   # True — only the reassembled win
 
 - **Reassembly buffer** — bounded (`MAX_REASSEMBLY_CHARS`), tail-kept, re-scanned every frame.
 - **Monotonic escalation** — `ALLOW < SANITIZE < BLOCK`; the session verdict never de-escalates.
+  The price: one false alarm stops the session too.
 - **Pluggable detector** — `inspect_output(text, detector=...)` / `OutputGuard(detector=...)`; the
   shipped reference detector is illustrative, the production engine is intentionally not included
   (sovereign publication: ship the harness + a toy, keep the engine private).
-- **Secret redaction** — keys, private-key blocks, vault/dotenv paths are redacted in place (caught
-  even when split across frames), so a tool that returns `cat ~/.ssh/id_rsa` can't smuggle it back
-  into the prompt.
+- **Secret redaction** — cloud keys, private-key blocks and vault/dotenv paths are redacted in place. A
+  private-key block goes whole, from its header to its end line; without an end line everything after
+  the header is withheld. In a stream the piece that completes a secret is withheld, but the pieces
+  before it are already out. If no part of a secret may leave, collect the frames first and forward
+  `inspect_output("".join(frames)).safe_text` (more than 16 KB is blocked).
 - **Safe forwarding** — blocked content forwards only a withheld marker; everything else is
-  secret-redacted and datamarked as untrusted data.
+  secret-redacted. `inspect_output` also marks the text as untrusted data; for frames and for
+  `scan_frames` do that yourself with `quote()`.
 
 ## Run it
 
 ```bash
 python bench.py            # the naive-vs-reassembly contrast + corpus self-check
-python -m pytest -q        # 22 tests: split catch, monotonicity, redaction, pluggable detector
+python gap.py              # the same split cases with harmless messages between the pieces
+python -m pytest -q        # 66 tests: split catch, monotonicity, redaction, pluggable detector, the open gap
 ```
 
-No install needed (standard library only); `pip install -e .` if you want it importable elsewhere.
+The guard and both benches need no install (standard library only); `pip install -e .` if you want it
+importable elsewhere. The tests need pytest: `pip install pytest`.
 
 ## Scope & honesty
 
@@ -126,8 +145,11 @@ No install needed (standard library only); `pip install -e .` if you want it imp
   textbook "ignore all previous instructions" family, fake `evil.test` targets, the AWS-docs
   example key) — **no working novel payloads**.
 - The reference detector is a teaching aid, not a classifier benchmark. Coverage = your detector.
-- Reassembly is bounded; an injection spread *wider* than the buffer is out of scope (stated, not
-  hidden).
+- The pieces must touch: other text between them breaks the match, long before the buffer is full.
+- The first piece is already forwarded when a later one completes the match (5 of the 6 split cases).
+- Once the buffer is full, every message costs a scan of 16 KB (3 to 12 ms on the author's laptop, one
+  run each on four kinds of text).
+- `scan_frames(...).safe_text` holds only the last 16 KB of a longer stream.
 
 ## License
 
