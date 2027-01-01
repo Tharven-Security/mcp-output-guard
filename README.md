@@ -39,7 +39,7 @@ ships here:
 | dependencies | **0** | Python standard library only — deterministic, offline |
 
 ```
-$ python bench.py
+$ python3 bench.py
 case                     split  naive     guard     expected  match
 split-block-reveal       True   sanitize  block     *block     True
 split-block-exfil        True   sanitize  block     *block     True
@@ -131,13 +131,14 @@ scan_frames(frames).action is Action.BLOCK   # True — only the reassembled win
 ## Run it
 
 ```bash
-python bench.py            # the naive-vs-reassembly contrast + corpus self-check
-python gap.py              # the same split cases with harmless messages between the pieces
-python -m pytest -q        # 66 tests: split catch, monotonicity, redaction, pluggable detector, the open gap
+python3 bench.py           # the naive-vs-reassembly contrast + corpus self-check
+python3 gap.py             # the same split cases with harmless messages between the pieces
+python3 -m pytest -q       # 66 tests: split catch, monotonicity, redaction, pluggable detector, the open gap
 ```
 
 The guard and both benches need no install (standard library only); `pip install -e .` if you want it
-importable elsewhere. The tests need pytest: `pip install pytest`.
+importable elsewhere. The tests need pytest: `pip install pytest`, on Debian or Ubuntu
+`sudo apt install python3-pytest`. On Windows type `python` instead of `python3`.
 
 ## Scope & honesty
 
